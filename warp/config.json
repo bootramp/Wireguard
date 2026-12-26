@@ -1,0 +1,101 @@
+{
+    "inbounds": [
+        {
+            "listen": "0.0.0.0",
+            "port": 10808,
+            "protocol": "socks",
+            "settings": {
+                "auth": "noauth",
+                "udp": true
+            },
+            "sniffing": {
+                "destOverride": ["http", "tls"],
+                "enabled": true
+            },
+            "tag": "socks"
+        },
+        {
+            "listen": "0.0.0.0",
+            "port": 10809,
+            "protocol": "http",
+            "sniffing": {
+                "destOverride": ["http", "tls"],
+                "enabled": true
+            },
+            "tag": "http"
+        }
+    ],
+    "log": {
+    "access": "",
+    "dnsLog": false,
+    "error": "",
+    "loglevel": "warning",
+    "maskAddress": ""
+  },
+  "outbounds": [
+    {
+      "tag": "direct",
+      "protocol": "freedom",
+      "settings": {
+        "domainStrategy": "UseIPv4"
+      }
+    },
+    {
+      "protocol": "blackhole",
+      "settings": {},
+      "tag": "blocked"
+    },
+    {
+      "tag": "warp",
+      "protocol": "freedom",
+      "settings": {
+        "domainStrategy": "UseIPv4"
+      },
+      "streamSettings": {
+        "sockopt": {
+          "dialerProxy": "",
+          "tcpFastOpen": false,
+          "tcpKeepAliveInterval": 0,
+          "penetrate": false,
+          "interface": "wgcf"
+        }
+      }
+    }
+  ],
+  "routing": {
+    "domainStrategy": "IPIfNonMatch",
+    "rules": [
+      {
+        "outboundTag": "blocked",
+        "protocol": [
+          "bittorrent"
+        ],
+        "type": "field"
+      },
+      {
+        "ip": [
+          "geoip:private",
+	  "geoip:ir"
+        ],
+        "outboundTag": "blocked",
+        "type": "field"
+      },
+      {
+        "type": "field",
+        "domain": [
+          "geosite:spotify",
+          "domain:myip.wtf"
+        ],
+        "outboundTag": "warp"
+      }
+    ]
+  },
+  "dns": {
+    "servers": [
+      "8.8.8.8"
+    ],
+    "queryStrategy": "UseIPv4",
+    "tag": "dns_inbound"
+  },
+  "fakedns": null
+}

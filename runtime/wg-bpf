@@ -1,0 +1,6 @@
+#!/usr/bin/python3
+import sys
+sys.path.insert(0,'/usr/local/lib/wg-bpf')
+from wg_bpf import main,log
+try: main()
+except Exception as e: log('ERROR: '+str(e)); sys.exit(1)

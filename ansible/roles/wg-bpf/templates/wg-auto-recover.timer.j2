@@ -1,0 +1,11 @@
+[Unit]
+Description=Check WireGuard tunnel and recover automatically
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec={{ wg_check_seconds }}s
+AccuracySec=5s
+Unit=wg-auto-recover.service
+
+[Install]
+WantedBy=timers.target

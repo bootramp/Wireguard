@@ -1,0 +1,14 @@
+[Interface]
+PrivateKey = {{ wg_private_file.content | b64decode | trim }}
+Address = {{ wg_server_cidr if wg_role == 'server' else wg_client_cidr }}
+ListenPort = 3
+PostUp = /usr/local/sbin/wg-bpf up
+PostDown = /usr/local/sbin/wg-bpf down
+
+[Peer]
+PublicKey = {{ hostvars[groups['client' if wg_role == 'server' else 'server'][0]].wg_public_key }}
+AllowedIPs = {{ wg_client_cidr.split('/')[0] + '/32' if wg_role == 'server' else wg_allowed_ips }}
+{% if wg_role == 'client' %}
+Endpoint = {{ wg_endpoint_ipv4 }}:3
+PersistentKeepalive = 25
+{% endif %}

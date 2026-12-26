@@ -1,0 +1,62 @@
+---
+- name: Configure the optional client handshake monitor
+  when: wg_health_enabled | bool
+  block:
+    - name: Validate HTTP monitor parameters
+      ansible.builtin.assert:
+        that:
+          - wg_health_port | int >= 1 and wg_health_port | int <= 65535
+          - wg_health_max_age_seconds | int > 0
+    - name: Validate the HTTP IPv4 listen address
+      ansible.builtin.command:
+        argv: [python3, -c, 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])', '{{ wg_health_bind }}']
+      changed_when: false
+    - name: Install the handshake HTTP server
+      ansible.builtin.copy:
+        src: '{{ playbook_dir }}/../runtime/wg_health.py'
+        dest: /usr/local/lib/wg-bpf/wg_health.py
+        owner: root
+        group: root
+        mode: '0644'
+      register: wg_health_program
+    - name: Install the independent HTTP monitor service
+      ansible.builtin.template:
+        src: wg-bpf-health.service.j2
+        dest: /etc/systemd/system/wg-bpf-health.service
+        owner: root
+        group: root
+        mode: '0644'
+      register: wg_health_unit
+    - name: Enable the HTTP monitor at boot
+      ansible.builtin.systemd:
+        name: wg-bpf-health.service
+        daemon_reload: true
+        enabled: true
+        state: "{{ 'restarted' if wg_health_program.changed or wg_health_unit.changed else 'started' }}"
+    - name: Verify the HTTP monitor responds
+      ansible.builtin.uri:
+        url: "http://{{ '127.0.0.1' if wg_health_bind == '0.0.0.0' else wg_health_bind }}:{{ wg_health_port | int }}/health"
+        status_code: [200, 503]
+        return_content: true
+      register: wg_health_response
+      retries: 5
+      delay: 2
+      until: wg_health_response.status | default(0) in [200, 503]
+      changed_when: false
+      failed_when: wg_health_response.status | default(0) not in [200, 503] or wg_health_response.content | default('') | trim not in ['UP', 'DOWN']
+    - name: Require the package HTTP service to be running
+      ansible.builtin.command:
+        argv: [systemctl, is-active, --quiet, wg-bpf-health.service]
+      changed_when: false
+- name: Look for a previously installed package HTTP monitor
+  ansible.builtin.stat:
+    path: /etc/systemd/system/wg-bpf-health.service
+  register: wg_health_existing_unit
+  when: not wg_health_enabled | bool
+- name: Disable the optional package HTTP monitor when requested
+  ansible.builtin.systemd:
+    name: wg-bpf-health.service
+    daemon_reload: true
+    enabled: false
+    state: stopped
+  when: not wg_health_enabled | bool and wg_health_existing_unit.stat.exists

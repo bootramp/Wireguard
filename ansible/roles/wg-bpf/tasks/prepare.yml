@@ -1,0 +1,168 @@
+---
+- name: Define host role
+  ansible.builtin.set_fact:
+    wg_requested_server_cidr: "{{ wg_server_cidr }}"
+    wg_requested_client_cidr: "{{ wg_client_cidr }}"
+    wg_role: "{{ 'server' if inventory_hostname in groups['server'] else 'client' }}"
+- name: Check supported platform and safe parameters
+  ansible.builtin.assert:
+    that:
+      - ansible_distribution == 'Debian'
+      - ansible_distribution_major_version | int >= 12
+      - ansible_architecture == 'x86_64'
+      - ansible_service_mgr == 'systemd'
+      - wg_interface == 'wg0'
+      - ansible_play_hosts_all | length == 2
+      - wg_recovery_user is match('^[a-z_][a-z0-9_-]{0,30}$')
+      - wg_check_seconds | int >= 15
+      - wg_stale_seconds | int >= 120
+      - wg_verify_seconds | int >= 15 and wg_verify_seconds | int <= 40
+      - wg_candidates_per_cycle | int >= 1 and wg_candidates_per_cycle | int <= 6
+      - wg_server_ssh_port | int >= 1 and wg_server_ssh_port | int <= 65535
+      - wg_server_endpoint is match('^[a-zA-Z0-9.-]+$')
+    fail_msg: Requires Debian 12+ x86_64 with systemd and one wg0 per host.
+- name: Install runtime dependencies
+  ansible.builtin.apt:
+    name:
+      - wireguard-tools
+      - iproute2
+      - nftables
+      - python3
+      - openssh-client
+      - openssh-server
+      - sudo
+      - iputils-ping
+      - libbpf1
+      - "{{ 'libssl3t64' if ansible_distribution_major_version | int >= 13 else 'libssl3' }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: wg_install_packages | bool
+- name: Resolve endpoint IPv4
+  ansible.builtin.command:
+    argv: [python3, -c, "import socket; print(socket.gethostbyname('{{ wg_server_endpoint }}'))"]
+  register: wg_endpoint_probe
+  changed_when: false
+  check_mode: false
+- ansible.builtin.set_fact:
+    wg_endpoint_ipv4: "{{ wg_endpoint_probe.stdout }}"
+- name: Discover physical uplink from main routing and peer destination
+  ansible.builtin.script:
+    cmd: '"{{ playbook_dir }}/../runtime/network_routes.py" {{ wg_role }} {{ wg_endpoint_ipv4 }}'
+    executable: /usr/bin/python3
+  register: wg_route_probe
+  changed_when: false
+  check_mode: false
+- ansible.builtin.set_fact:
+    wg_device: "{{ (wg_route_probe.stdout | from_json).dev }}"
+    wg_network_probe: "{{ wg_route_probe.stdout | from_json }}"
+- ansible.builtin.assert:
+    that: wg_device is match('^[a-zA-Z0-9_.:-]{1,15}$')
+- name: Discover Ansible SSH source to protect management traffic
+  ansible.builtin.shell: 'printf "%s" "$SSH_CONNECTION"'
+  become: false
+  register: wg_ssh_connection
+  changed_when: false
+  check_mode: false
+- name: Create managed directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/wireguard, mode: '0700'}
+    - {path: /etc/wireguard/recovery, mode: '0700'}
+    - {path: /root/wg-bpf/v5, mode: '0700'}
+    - {path: /usr/local/lib/wg-bpf, mode: '0755'}
+    - {path: /var/lib/wg-bpf, mode: '0700'}
+- name: Install lifecycle programs
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../runtime/{{ item }}"
+    dest: "/usr/local/lib/wg-bpf/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [network_routes.py, wg_bpf.py, key_init.py, verify_remote.py, remove_legacy_cron.py]
+  register: wg_runtime_copy
+- name: Install command wrappers
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../runtime/{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: '0755'
+  loop: [wg-bpf, wg-bpf-peer, wg-bpf-dispatch]
+  register: wg_wrapper_copy
+- name: Install checked BPF and map binaries
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/files/{{ wg_role }}/{{ item }}"
+    dest: "/root/wg-bpf/v5/{{ item }}"
+    owner: root
+    group: root
+    mode: "{{ '0700' if item == 'map' else '0600' }}"
+  loop: ["wg-{{ wg_role }}-receive.bpf.o", "wg-{{ wg_role }}-send.bpf.o", map]
+  register: wg_binary_copy
+- name: Adopt existing WireGuard key or generate once
+  ansible.builtin.command: /usr/bin/python3 /usr/local/lib/wg-bpf/key_init.py
+  register: wg_key_init
+  changed_when: (wg_key_init.stdout | from_json).changed
+  when: not ansible_check_mode
+- ansible.builtin.set_fact:
+    wg_public_key: "{{ (wg_key_init.stdout | from_json).public_key }}"
+  when: not ansible_check_mode
+- name: Generate dedicated recovery SSH key once
+  ansible.builtin.command:
+    argv: [ssh-keygen, -q, -t, ed25519, -N, '', -f, /etc/wireguard/recovery/id_ed25519]
+    creates: /etc/wireguard/recovery/id_ed25519
+  when: wg_role == 'client'
+- name: Read client recovery public key
+  ansible.builtin.slurp:
+    src: /etc/wireguard/recovery/id_ed25519.pub
+  register: wg_recovery_pubfile
+  when: wg_role == 'client' and not ansible_check_mode
+- name: Ensure server SSH host keys exist
+  ansible.builtin.command:
+    argv: [ssh-keygen, -A]
+    creates: /etc/ssh/ssh_host_ed25519_key
+  when: wg_role == 'server'
+- name: Read authenticated server host key
+  ansible.builtin.slurp:
+    src: /etc/ssh/ssh_host_ed25519_key.pub
+  register: wg_server_hostkey
+  when: wg_role == 'server' and not ansible_check_mode
+- name: Choose initial free outer UDP port, preserving saved choice
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import json,socket
+        from pathlib import Path
+        role='{{ wg_role }}'
+        p=Path('/etc/wireguard/bpf-udp.json')
+        if p.exists():
+          print(json.loads(p.read_text())[role])
+        else:
+          candidates=[6006,6000,6001,6002,6003,6004,6005] if role=='server' else [6013,6007,6008,6009,6010,6011,6012]
+          for port in candidates:
+            try:
+              with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s: s.bind(('0.0.0.0',port))
+              print(port); break
+            except OSError: pass
+          else: raise SystemExit('No free outer UDP port')
+  register: wg_initial_port
+  changed_when: false
+  check_mode: false
+- name: Manage clock synchronization
+  ansible.builtin.include_tasks: time.yml
+  when: wg_manage_time_sync | bool
+- name: Require synchronized clocks for BPF map keys
+  ansible.builtin.command: timedatectl show -p NTPSynchronized --value
+  register: wg_clock
+  changed_when: false
+  until: wg_clock.stdout == 'yes'
+  retries: 12
+  delay: 5
+  when: wg_require_time_sync | bool and not ansible_check_mode

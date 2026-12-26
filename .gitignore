@@ -1,0 +1,17 @@
+.venv/
+.venv.stale-*/
+__pycache__/
+*.pyc
+*.log
+ansible/inventory.before-*
+.vscode/
+*.retry
+*.tar.gz
+ansible/inventory.local*
+.env
+.env.*
+id_rsa
+id_ed25519
+*.pem
+*.key
+wg0.conf

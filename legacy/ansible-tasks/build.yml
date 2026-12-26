@@ -1,0 +1,29 @@
+- name: make dirs
+  ansible.builtin.file:
+    path: /root/wg-bpf/v5
+    state: directory
+    recurse: yes
+    owner: root
+    group: root
+
+- name: copy files
+  copy:
+    src: "{{ wg_role }}/"
+    dest: /root/wg-bpf/v5/
+    owner: root
+    group: root
+
+# - name: install make
+#   apt:
+#     name: make
+#     update_cache: yes
+
+# - name: install build deps
+#   community.general.make:
+#     chdir: /root/wg-bpf/v5/
+#     target: deps
+
+# - name: compile {{ wg_role }} codes
+#   community.general.make:
+#     chdir: /root/wg-bpf/v5/
+#     target: "{{ wg_role }}"

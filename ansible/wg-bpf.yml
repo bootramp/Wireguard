@@ -1,0 +1,82 @@
+---
+- name: Validate exactly one independent server/client pair
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Require a controller compatible with Debian 13 Python
+      ansible.builtin.assert:
+        that: ansible_version.full is version("2.19", ">=")
+        fail_msg: Use ./run.sh to provision a compatible isolated Ansible controller.
+    - name: Require complete and disjoint server/client groups
+      ansible.builtin.assert:
+        that:
+          - groups.get('server', []) | length == 1
+          - groups.get('client', []) | length == 1
+          - groups.get('server', []) | intersect(groups.get('client', [])) | length == 0
+        fail_msg: Put exactly one host in [server] and one different host in [client].
+    - name: Verify package binaries before changing any destination
+      ansible.builtin.command:
+        argv: [python3, "{{ playbook_dir }}/../tools/validate_assets.py"]
+      changed_when: false
+      check_mode: false
+
+- name: Prepare both peers and retain persistent identity
+  hosts: server:client
+  become: true
+  gather_facts: true
+  any_errors_fatal: true
+  roles:
+    - role: wg-bpf
+
+- name: Configure both peers after exchanging public keys
+  hosts: server:client
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.include_role:
+        name: wg-bpf
+        tasks_from: configure
+        public: true
+
+- name: Start server before redirecting client traffic
+  hosts: server
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.include_role:
+        name: wg-bpf
+        tasks_from: activate
+        public: true
+
+- name: Start client and prove the tunnel works
+  hosts: client
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.include_role:
+        name: wg-bpf
+        tasks_from: activate
+        public: true
+    - name: Verify restricted recovery SSH
+      ansible.builtin.command: /usr/bin/python3 /usr/local/lib/wg-bpf/verify_remote.py
+      changed_when: false
+      when: not ansible_check_mode
+    - name: Recover initial connectivity
+      ansible.builtin.command: /usr/local/sbin/wg-auto-recover
+      changed_when: false
+      when: wg_verify_install | bool and not ansible_check_mode
+    - name: Require traffic and recent handshake
+      ansible.builtin.command: /usr/local/sbin/wg-bpf verify
+      changed_when: false
+      when: wg_verify_install | bool and not ansible_check_mode
+    - name: Read installed status
+      ansible.builtin.command: /usr/local/sbin/wg-bpf status
+      register: wg_final_status
+      changed_when: false
+      when: not ansible_check_mode
+    - ansible.builtin.debug:
+        var: wg_final_status.stdout
+      when: not ansible_check_mode

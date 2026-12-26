@@ -1,0 +1,16 @@
+---
+- ansible.builtin.service_facts:
+- ansible.builtin.set_fact:
+    wg_time_service: >-
+      {{ 'chrony.service' if 'chrony.service' in ansible_facts.services else
+      ('ntpsec.service' if 'ntpsec.service' in ansible_facts.services else 'systemd-timesyncd.service') }}
+- name: Install timesyncd only if no supported time service exists
+  ansible.builtin.apt:
+    name: systemd-timesyncd
+    state: present
+  when: wg_time_service not in ansible_facts.services
+- name: Start existing time service without replacing it
+  ansible.builtin.systemd:
+    name: "{{ wg_time_service }}"
+    state: started
+    enabled: true

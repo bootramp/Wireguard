@@ -1,0 +1,44 @@
+---
+- name: Configure server restricted recovery user
+  when: wg_role == 'server'
+  block:
+    - ansible.builtin.user:
+        name: "{{ wg_recovery_user }}"
+        system: true
+        home: /var/lib/wg-bpf-recovery
+        create_home: true
+        shell: /bin/sh
+        password_lock: true
+    - ansible.builtin.file:
+        path: /var/lib/wg-bpf-recovery/.ssh
+        state: directory
+        owner: "{{ wg_recovery_user }}"
+        group: "{{ wg_recovery_user }}"
+        mode: '0700'
+    - ansible.builtin.copy:
+        content: >-
+          restrict,command="/usr/local/sbin/wg-bpf-dispatch" {{ hostvars[groups['client'][0]].wg_recovery_pubfile.content | b64decode | trim }}
+        dest: /var/lib/wg-bpf-recovery/.ssh/authorized_keys
+        owner: "{{ wg_recovery_user }}"
+        group: "{{ wg_recovery_user }}"
+        mode: '0600'
+    - ansible.builtin.copy:
+        content: "{{ wg_recovery_user }} ALL=(root) NOPASSWD: /usr/local/sbin/wg-bpf-peer *\n"
+        dest: /etc/sudoers.d/wg-bpf-recovery
+        owner: root
+        group: root
+        mode: '0440'
+        validate: /usr/sbin/visudo -cf %s
+    - ansible.builtin.systemd:
+        name: ssh
+        state: started
+        enabled: true
+- name: Pin server SSH host key on client
+  when: wg_role == 'client'
+  ansible.builtin.copy:
+    content: >-
+      {{ wg_endpoint_ipv4 if wg_server_ssh_port | int == 22 else '[' + wg_endpoint_ipv4 + ']:' + (wg_server_ssh_port | string) }} {{ hostvars[groups['server'][0]].wg_server_hostkey.content | b64decode | trim }}
+    dest: /etc/wireguard/recovery/known_hosts
+    owner: root
+    group: root
+    mode: '0600'

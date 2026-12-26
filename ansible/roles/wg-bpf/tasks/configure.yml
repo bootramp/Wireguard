@@ -1,0 +1,130 @@
+---
+- name: Configure the prepared pair
+  when: not ansible_check_mode
+  block:
+    - name: Select pair addressing without assuming a site subnet
+      ansible.builtin.command:
+        argv: [python3, "{{ playbook_dir }}/../tools/select_network.py"]
+        stdin: >-
+          {{ {
+          'server': hostvars[groups['server'][0]].wg_requested_server_cidr,
+          'client': hostvars[groups['client'][0]].wg_requested_client_cidr,
+          'existing_server': hostvars[groups['server'][0]].wg_network_probe.wg_existing_address,
+          'existing_client': hostvars[groups['client'][0]].wg_network_probe.wg_existing_address,
+          'occupied': hostvars[groups['server'][0]].wg_network_probe.wg_physical_networks + hostvars[groups['client'][0]].wg_network_probe.wg_physical_networks,
+          'seed': (hostvars[groups['server'][0]].ansible_host | default(groups['server'][0])) + '|' + (hostvars[groups['client'][0]].ansible_host | default(groups['client'][0]))
+          } | to_json }}
+      delegate_to: localhost
+      become: false
+      run_once: true
+      changed_when: false
+      register: wg_address_selection
+    - name: Apply the shared selected pair addresses
+      ansible.builtin.set_fact:
+        wg_server_cidr: "{{ (wg_address_selection.stdout | from_json).server }}"
+        wg_client_cidr: "{{ (wg_address_selection.stdout | from_json).client }}"
+    - name: Discover existing recovery units before replacing a changed runtime
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/{{ item }}"
+      loop: [wg-auto-recover.timer, wg-auto-recover.service]
+      register: wg_old_monitor_units
+      when: wg_runtime_copy.changed or wg_wrapper_copy.changed or wg_binary_copy.changed
+    - name: Pause existing recovery only during a runtime upgrade
+      ansible.builtin.systemd:
+        name: "{{ item.item }}"
+        state: stopped
+      loop: "{{ wg_old_monitor_units.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.stat is defined and item.stat.exists
+    - name: Read private key without displaying it
+      ansible.builtin.slurp:
+        src: /etc/wireguard/private.key
+      register: wg_private_file
+      no_log: true
+    - name: Install runtime configuration
+      ansible.builtin.template:
+        src: runtime.json.j2
+        dest: /etc/wireguard/wg-bpf.json
+        owner: root
+        group: root
+        mode: '0600'
+        validate: /usr/bin/python3 -m json.tool %s
+      register: wg_runtime_config
+    - name: Preserve verified outer ports across subsequent Ansible runs
+      ansible.builtin.copy:
+        content: >-
+          {{ {'server': hostvars[groups['server'][0]].wg_initial_port.stdout | int,
+              'client': hostvars[groups['client'][0]].wg_initial_port.stdout | int} | to_nice_json }}
+        dest: /etc/wireguard/bpf-udp.json
+        owner: root
+        group: root
+        mode: '0600'
+        force: false
+    - name: Write complete WireGuard configuration with stable identity
+      ansible.builtin.template:
+        src: wg0.conf.j2
+        dest: /etc/wireguard/wg0.conf
+        owner: root
+        group: root
+        mode: '0600'
+        backup: true
+      register: wg_config
+      no_log: true
+      diff: false
+    - name: Install service and timer units
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: '0644'
+      loop: [wg-bpf-map.service, wg-auto-recover.service, wg-auto-recover.timer]
+      register: wg_units
+    - name: Create the WireGuard systemd override directory
+      ansible.builtin.file:
+        path: "/etc/systemd/system/wg-quick@{{ wg_interface }}.service.d"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Coordinate systemd startup with existing interfaces and recovery
+      ansible.builtin.template:
+        src: wg-quick-start.conf.j2
+        dest: "/etc/systemd/system/wg-quick@{{ wg_interface }}.service.d/10-wg-bpf-start.conf"
+        owner: root
+        group: root
+        mode: '0644'
+      register: wg_quick_override
+    - name: Install monitor wrapper after its configuration is ready
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../runtime/wg-auto-recover"
+        dest: /usr/local/sbin/wg-auto-recover
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Install forwarding sysctl
+      ansible.builtin.copy:
+        content: "net.ipv4.ip_forward=1\nnet.ipv4.conf.all.src_valid_mark=1\n"
+        dest: /etc/sysctl.d/90-wg-bpf.conf
+        owner: root
+        group: root
+        mode: '0644'
+      register: wg_sysctl
+    - name: Apply managed sysctls
+      ansible.builtin.command: sysctl -p /etc/sysctl.d/90-wg-bpf.conf
+      changed_when: wg_sysctl.changed
+    - name: Remove obsolete WG cron entries only
+      ansible.builtin.command: /usr/bin/python3 /usr/local/lib/wg-bpf/remove_legacy_cron.py
+      register: wg_cron_cleanup
+      changed_when: wg_cron_cleanup.stdout == 'changed'
+    - name: Install recovery SSH access
+      ansible.builtin.include_tasks: recovery_ssh.yml
+    - name: Configure optional Uptime Kuma endpoint on the client
+      ansible.builtin.include_tasks: health.yml
+      when: wg_role == 'client'
+    - name: Record whether a controlled restart is necessary
+      ansible.builtin.set_fact:
+        wg_needs_restart: >-
+          {{ wg_runtime_copy.changed or wg_wrapper_copy.changed or wg_binary_copy.changed
+          or wg_runtime_config.changed or wg_config.changed or wg_units.changed or wg_quick_override.changed }}

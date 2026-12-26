@@ -1,0 +1,17 @@
+{
+  "role": {{ wg_role | to_json }},
+  "interface": {{ wg_interface | to_json }},
+  "device": {{ wg_device | to_json }},
+  "server_address": {{ wg_endpoint_ipv4 | to_json }},
+  "server_ssh_port": {{ wg_server_ssh_port | int }},
+  "peer_key": {{ hostvars[groups['client' if wg_role == 'server' else 'server'][0]].wg_public_key | to_json }},
+  "peer_tunnel_ip": {{ (wg_client_cidr if wg_role == 'server' else wg_server_cidr).split('/')[0] | to_json }},
+  "management_sources": {{ ([wg_ssh_connection.stdout.split()[0]] if wg_ssh_connection.stdout.split() | length > 0 else []) | to_json }},
+  "bypass_networks": {{ wg_bypass_networks | to_json }},
+  "recovery_user": {{ wg_recovery_user | to_json }},
+  "knock_ports": {{ wg_knock_ports | to_json }},
+  "stale_seconds": {{ wg_stale_seconds | int }},
+  "cooldown_seconds": {{ wg_cooldown_seconds | int }},
+  "verify_seconds": {{ wg_verify_seconds | int }},
+  "candidates_per_cycle": {{ wg_candidates_per_cycle | int }}
+}

@@ -1,0 +1,9 @@
+[server]
+server1 ansible_host=203.0.113.10 ansible_user=root
+
+[client]
+client1 ansible_host=192.0.2.20 ansible_user=root
+
+[all:vars]
+ansible_python_interpreter=/usr/bin/python3
+# If needed, use --ask-pass/--ask-become-pass or Ansible Vault.

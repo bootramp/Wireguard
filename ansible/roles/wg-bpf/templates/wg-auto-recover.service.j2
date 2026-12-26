@@ -1,0 +1,10 @@
+[Unit]
+Description=Coordinated WireGuard BPF UDP recovery
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wg-auto-recover
+TimeoutStartSec=600
+UMask=0077

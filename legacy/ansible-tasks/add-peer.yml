@@ -1,0 +1,12 @@
+- name: generate peer config
+  when: wg_role == 'server'
+  shell: |
+    echo "[Peer]
+    PublicKey = {{ hostvars['variable_holder']['client_public_key'] }}
+    AllowedIPs = {{ hostvars['variable_holder']['client_ip'] }}" >> /etc/wireguard/wg0.conf
+
+- name: restart WireGuard interface
+  when: wg_role == 'server'
+  shell: |
+    wg-quick down wg0
+    wg-quick up wg0

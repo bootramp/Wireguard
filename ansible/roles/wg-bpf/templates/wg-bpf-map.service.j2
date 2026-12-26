@@ -1,0 +1,11 @@
+[Unit]
+Description=WireGuard BPF key map helper
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/root/wg-bpf/v5/map
+Restart=always
+RestartSec=5s
+UMask=0077

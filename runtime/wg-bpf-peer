@@ -1,0 +1,8 @@
+#!/usr/bin/python3
+import sys
+sys.path.insert(0,'/usr/local/lib/wg-bpf')
+from wg_bpf import main
+try:
+ if len(sys.argv)!=2: raise ValueError('One restricted command required')
+ main(['peer',sys.argv[1]])
+except Exception as e: print(str(e),file=sys.stderr); sys.exit(1)

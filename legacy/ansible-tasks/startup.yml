@@ -1,0 +1,39 @@
+- name: run server startup script
+  when: wg_role == 'server'
+  command:  "bash /root/wg-bpf/v5/{{ wg_role }}-startup.sh {{ ansible_default_ipv4.interface }} {{ wg_ip }} 3"
+
+- name: run client startup script
+  when: wg_role == 'client'
+  command: "bash /root/wg-bpf/v5/{{ wg_role }}-startup.sh {{ ansible_default_ipv4.interface }} {{ hostvars['variable_holder']['server_public_key'] }} {{ hostvars['variable_holder']['server_ip'] }} {{ wg_ip }} 3 3"
+
+- name: making tunnel persistent on server
+  when: wg_role == 'server'
+  ansible.builtin.cron:
+    name: "making tunnel persistent"
+    special_time: reboot
+    job: "bash /root/wg-bpf/v5/server-reboot.sh {{ ansible_default_ipv4.interface }}"
+
+- name: making tunnel persistent on client
+  when: wg_role == 'client'
+  ansible.builtin.cron:
+    name: "making tunnel persistent"
+    special_time: reboot
+    job: "bash /root/wg-bpf/v5/client-reboot.sh"
+
+- name: save public key
+  command: cat /etc/wireguard/public.key
+  register: public_key
+
+- name: add variable holder host for server info
+  when: wg_role == 'server'
+  add_host:
+    name: variable_holder
+    server_public_key: "{{ public_key.stdout }}"
+    server_ip: "{{ ansible_default_ipv4.address }}"
+
+- name: add variable holder host for client info
+  when: wg_role == 'client'
+  add_host:
+    name: variable_holder
+    client_public_key: "{{ public_key.stdout }}"
+    client_ip: "{{ wg_ip }}"

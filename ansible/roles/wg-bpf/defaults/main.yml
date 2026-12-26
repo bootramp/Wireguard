@@ -1,0 +1,23 @@
+---
+wg_interface: wg0
+wg_server_cidr: auto
+wg_client_cidr: auto
+wg_allowed_ips: 0.0.0.0/0
+wg_bypass_networks: ['192.168.0.0/16', '172.16.0.0/12']
+wg_recovery_user: wg-recovery
+wg_check_seconds: 60
+wg_stale_seconds: 180
+wg_cooldown_seconds: 300
+wg_verify_seconds: 30
+wg_candidates_per_cycle: 6
+wg_require_time_sync: true
+wg_manage_time_sync: true
+wg_install_packages: true
+wg_verify_install: true
+wg_server_ssh_port: "{{ hostvars[groups['server'][0]].ansible_port | default(22) }}"
+wg_server_endpoint: "{{ hostvars[groups['server'][0]].ansible_host | default(groups['server'][0]) }}"
+wg_knock_ports: []
+wg_health_enabled: false
+wg_health_bind: 0.0.0.0
+wg_health_port: 8080
+wg_health_max_age_seconds: 120

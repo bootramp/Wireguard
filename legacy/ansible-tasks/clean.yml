@@ -1,0 +1,8 @@
+- name: clean previous wireguard tunnel
+  shell: wg-quick down wg0
+  ignore_errors: true
+  register: clean_result
+
+- name: gather facts after cleaning up
+  setup:
+  when: clean_result.rc == 0

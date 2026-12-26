@@ -1,0 +1,36 @@
+---
+
+- name: setup server
+  hosts: server
+  become: true
+  vars:
+    ansible_connection: ansible.legacy.ssh_pkn
+    knock_ports: [6969,8585,9090,9595]
+  roles:
+    - role: wg-bpf
+      vars:
+        wg_role: server
+        wg_ip: "10.0.0.1/24"
+        add_peer: false
+
+- name: setup client
+  hosts: client
+  become: true
+  roles:
+    - role: wg-bpf
+      vars: 
+        wg_role: client
+        wg_ip: "10.0.0.2/24"
+        add_peer: false
+
+- name: add peer on server
+  hosts: server
+  become: true
+  vars:
+    ansible_connection: ansible.legacy.ssh_pkn
+    knock_ports: [6969,8585,9090,9595]
+  roles:
+    - role: wg-bpf
+      vars:
+        wg_role: server
+        add_peer: true

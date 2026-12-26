@@ -1,0 +1,31 @@
+---
+- name: Activate installed services
+  when: not ansible_check_mode
+  block:
+    - ansible.builtin.systemd:
+        daemon_reload: true
+    - name: Retire exact legacy map processes without using stale PID files
+      ansible.builtin.command: /usr/local/sbin/wg-bpf retire-legacy
+      register: wg_legacy_processes
+      changed_when: (wg_legacy_processes.stdout | from_json).retired | length > 0
+      when: wg_needs_restart | bool
+    - name: Start WireGuard persistently and restart only after configuration changes
+      ansible.builtin.systemd:
+        name: "wg-quick@{{ wg_interface }}.service"
+        enabled: true
+        state: "{{ 'restarted' if wg_needs_restart | bool else 'started' }}"
+    - name: Ensure interface, routes and map process exist
+      ansible.builtin.command: /usr/local/sbin/wg-bpf ensure
+      changed_when: false
+    - name: Enable permanent coordinated client recovery
+      ansible.builtin.systemd:
+        name: wg-auto-recover.timer
+        enabled: true
+        state: started
+      when: wg_role == 'client'
+    - name: Stop coordinated monitor on server
+      ansible.builtin.systemd:
+        name: wg-auto-recover.timer
+        enabled: false
+        state: stopped
+      when: wg_role == 'server'

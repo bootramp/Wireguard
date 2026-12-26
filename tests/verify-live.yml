@@ -1,0 +1,128 @@
+---
+- name: Validate explicit permission and collect managed pair metadata
+  hosts: server:client
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.assert:
+        that:
+          - wg_allow_disruptive_tests | default(false) | bool
+          - groups.server | length == 1
+          - groups.client | length == 1
+          - ansible_play_hosts_all | length == 2
+        fail_msg: Live tests require explicit wg_allow_disruptive_tests=true and a complete pair.
+    - ansible.builtin.slurp:
+        src: /etc/wireguard/wg-bpf.json
+      register: live_config_file
+    - ansible.builtin.set_fact:
+        live_config: "{{ live_config_file.content | b64decode | from_json }}"
+
+- name: Verify client lifecycle and automatic outer UDP port rotation
+  hosts: client
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    server_host: "{{ groups.server[0] }}"
+    flower_pref: '49000'
+  tasks:
+    - name: Install temporary lifecycle checker
+      tags: [lifecycle]
+      ansible.builtin.copy:
+        src: lifecycle_check.py
+        dest: /run/wg-bpf-lifecycle-check.py
+        mode: '0700'
+    - name: Verify map restart, missing filters/interface, routing cleanup, and SSH restrictions
+      tags: [lifecycle]
+      ansible.builtin.command: python3 /run/wg-bpf-lifecycle-check.py
+      register: lifecycle_result
+      changed_when: false
+    - name: Read committed transport before port-block test
+      ansible.builtin.slurp:
+        src: /etc/wireguard/bpf-udp.json
+      register: old_pair_file
+    - ansible.builtin.set_fact:
+        old_pair: "{{ old_pair_file.content | b64decode | from_json }}"
+    - name: Require unused temporary filter priority on server
+      ansible.builtin.command:
+        argv: [tc, filter, show, dev, "{{ hostvars[server_host].live_config.device }}", ingress, pref, "{{ flower_pref }}"]
+      delegate_to: "{{ server_host }}"
+      register: existing_flower
+      changed_when: false
+    - ansible.builtin.assert:
+        that: existing_flower.stdout | length == 0
+    - name: Block only the currently active outer UDP port and let the timer recover
+      block:
+        - ansible.builtin.systemd:
+            name: wg-auto-recover.timer
+            state: stopped
+        - ansible.builtin.command:
+            argv: [tc, filter, add, dev, "{{ hostvars[server_host].live_config.device }}", ingress, pref, "{{ flower_pref }}", protocol, ip, handle, '1', flower, ip_proto, udp, dst_port, "{{ old_pair.server | string }}", action, drop]
+          delegate_to: "{{ server_host }}"
+          register: flower_added
+        - name: Clear only test recovery cooldown
+          ansible.builtin.file:
+            path: /var/lib/wg-bpf/last-attempt.json
+            state: absent
+        - name: Remove client interface to force a fresh handshake
+          ansible.builtin.command: wg-quick down wg0
+        - name: Start only the permanent timer, not the recovery program manually
+          ansible.builtin.systemd:
+            name: wg-auto-recover.timer
+            enabled: true
+            state: started
+        - name: Wait for timer-driven recovery on a verified new port pair
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import json,sys
+                sys.path.insert(0,'/usr/local/lib/wg-bpf')
+                import wg_bpf as m
+                try: s=m.status(m.load(m.CONFIG))
+                except Exception: sys.exit(1)
+                print(json.dumps(s))
+                age=s['handshake_age_seconds']
+                sys.exit(0 if s['outer_ports']!=json.loads(sys.argv[1]) and age is not None and 0<=age<180 and s['map_active'] else 1)
+              - "{{ old_pair | to_json }}"
+          register: rotated_status
+          changed_when: false
+          until: rotated_status.rc == 0
+          retries: 54
+          delay: 10
+        - name: Read server committed transport
+          ansible.builtin.slurp:
+            src: /etc/wireguard/bpf-udp.json
+          delegate_to: "{{ server_host }}"
+          register: server_pair_file
+        - ansible.builtin.assert:
+            that: (server_pair_file.content | b64decode | from_json) == (rotated_status.stdout | from_json).outer_ports
+      always:
+        - name: Remove only the test's temporary flower filter
+          ansible.builtin.command:
+            argv: [tc, filter, del, dev, "{{ hostvars[server_host].live_config.device }}", ingress, pref, "{{ flower_pref }}", protocol, ip, handle, '1', flower]
+          delegate_to: "{{ server_host }}"
+          when: flower_added is defined and flower_added is succeeded
+        - name: Restore permanent client monitor after test
+          ansible.builtin.systemd:
+            name: wg-auto-recover.timer
+            enabled: true
+            state: started
+        - name: Remove temporary checker
+          ansible.builtin.file:
+            path: /run/wg-bpf-lifecycle-check.py
+            state: absent
+    - name: Verify final traffic
+      ansible.builtin.command: /usr/local/sbin/wg-bpf verify
+      changed_when: false
+    - name: Capture recovery journal
+      ansible.builtin.command: journalctl -u wg-auto-recover.service -n 35 --no-pager
+      register: recovery_journal
+      changed_when: false
+    - ansible.builtin.debug:
+        msg:
+          lifecycle: "{{ (lifecycle_result.stdout | from_json) if lifecycle_result is defined and lifecycle_result.stdout is defined else {'skipped': true} }}"
+          final: "{{ rotated_status.stdout | from_json }}"
+          timer_rotation_verified: true
